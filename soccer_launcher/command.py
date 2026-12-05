@@ -70,6 +70,17 @@ def _graphics_env(cfg: LaunchConfig, env: dict[str, str]) -> None:
 def build_command(cfg: LaunchConfig, rcap_root: str | None = None, web_port: int | None = None,
                   local_root: Path | None = None) -> tuple[list[str], dict[str, str]]:
     """Returns (argv, extra_env). argv is relative to the soccerSim root; env is merged over os.environ."""
+    if cfg.simulator == "z01":  # Zoomlion's stack in docker: none of the RCAP brain/T2 options apply
+        n = sum(p.get("team") == "home" for p in cfg.players)
+        argv = ["python3", "docker/z01/z01_match.py", "--players", str(n), "--half-minutes", f"{cfg.half_minutes:g}",
+                "--matches", "1", "--tag", "launcher"] + (["--viewer"] if cfg.viewer else [])
+        folders = brains.team_folders(cfg)  # a zl_robocup_brain_demo checkout per team (a = home, b = away)
+        for team, flag in (("home", "--brain-a"), ("away", "--brain-b")):
+            if team in folders:
+                argv += [flag, folders[team]]
+        if web_port is not None:  # the launcher's Control tab proxies to this port
+            argv += ["--control-port", str(web_port)]
+        return argv, {}
     if cfg.is_match:
         argv, env = _match_command(cfg, web_port, local_root)
         if cfg.sim_vy_max is not None:

@@ -14,6 +14,10 @@ CAMERA_GL = ("auto", "software", "gpu")
 GRAPHICS = ("gpu", "cpu")  # what draws the MuJoCo viewer window
 MUJOCO_GL = ("", "egl", "glfw", "osmesa")
 MATCH_MODES = ("quick", "full")
+# mujoco: soccerSim's MuJoCo physics (+ viewer window);
+# z01: Zoomlion's own sim + control runtime + brain in a docker container (docker/z01/z01_match.py)
+SIMULATORS = ("mujoco", "z01")
+Z01_MAX_PER_TEAM = 3  # their sim has 6 robots
 GOALKEEPER_ID = 1  # brain forces this player id to be the keeper whatever `role` says
 DEFAULT_DOMAIN_BASE = 70  # match runs use one ROS domain per robot, counting up from here
 MAX_ROBOTS = 10
@@ -29,7 +33,8 @@ class LaunchConfig:
     player_id: int = 1
     tree: str = "game.xml"
     match_mode: str = "quick"  # quick: scripted referee, soccer mode; full: real match procedure
-    viewer: bool = True
+    simulator: str = "mujoco"
+    viewer: bool = True  # mujoco only: open the 3D viewer window
     graphics: str = "gpu"  # viewer window: your graphics card, or "cpu" = Mesa software rendering (Linux only)
     # Match: a roster of {team: home|away, player_id, role} plays a whole game (empty = the single robot above)
     players: list = field(default_factory=list)
@@ -69,6 +74,10 @@ class LaunchConfig:
     def validate(self) -> list[str]:
         """Human-readable problems; an empty list means launchable."""
         errs: list[str] = []
+        if self.simulator not in SIMULATORS:
+            errs.append("simulator must be mujoco or z01")
+        elif self.simulator == "z01":
+            errs += self._validate_z01()
         if self.is_match:
             errs += self._validate_match()
         elif self.role not in ROLES:
@@ -101,6 +110,17 @@ class LaunchConfig:
             v = getattr(self, name)
             if v is not None and not math.isfinite(v):
                 errs.append(f"{name} must be a finite number")
+        return errs
+
+    def _validate_z01(self) -> list[str]:
+        if not self.is_match:
+            return ["the Z01 backend runs matches: add players"]
+        errs: list[str] = []
+        sides = [sum(isinstance(p, dict) and p.get("team") == t for p in self.players) for t in (HOME, AWAY)]
+        if sides[0] != sides[1] or not 1 <= sides[0] <= Z01_MAX_PER_TEAM:
+            errs.append("Z01 matches are 1v1, 2v2 or 3v3 (Zoomlion's sim has 6 robots)")
+        if self.continuous:
+            errs.append("Z01 matches use two halves; turn off continuous")
         return errs
 
     def _validate_match(self) -> list[str]:
@@ -201,6 +221,15 @@ PRESETS: tuple[Preset, ...] = (
            LaunchConfig(role="goal_keeper", player_id=1, match_mode="quick", ball_detector="ground_truth")),
     Preset("Team vs team (5v5)", "Full match: 2 teams of 5, referee, two halves",
            _match(_players((1, 2, 3, 4, 5), (1, 2, 3, 4, 5)))),
+    Preset("Z01 3v3 (Zoomlion stack, docker)",
+           "Zoomlion's Z01 sim, control runtime and public zl_robocup_brain_demo on both teams, in the Humble "
+           "container; soccerSim's GameController referees over v20. Two 10-minute halves; trace in results/z01.",
+           _match(_players((1, 2, 3), (1, 2, 3)), simulator="z01", half_minutes=10.0, continuous=False)),
+    Preset("Z01 3v3 fork vs the demo",
+           "A fork of zl_robocup_brain_demo (e.g. your team's robot code) at home against the public demo away. "
+           "Set the home brain folder to your fork (~/GitHub/Robotedge/my_brain_fork is a placeholder).",
+           _match(_players((1, 2, 3), (1, 2, 3)), simulator="z01", half_minutes=10.0, continuous=False,
+                  home_brain_root="~/GitHub/Robotedge/my_brain_fork")),
     Preset("5 robots, no opponents", "One team of 5 on the pitch alone: practise attack and formations",
            _match(_players((1, 2, 3, 4, 5)))),
     Preset("Goalie vs 1 striker", "1 goalie against 1 opponent striker",

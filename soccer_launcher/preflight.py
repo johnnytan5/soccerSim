@@ -1,7 +1,9 @@
 """Checks shown before launch. Each is (level, text); level is "ok", "warn" or "fail" (fail blocks launch)."""
 from __future__ import annotations
 
+import importlib.util
 import os
+import shutil
 import socket
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +14,7 @@ from .rcap import RcapInfo
 from .store import project_root
 
 MODEL = Path("vendor/models/sim_data_det_0126.onnx")
+Z01_MATCH = Path("docker/z01/z01_match.py")
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,8 @@ def run(cfg: LaunchConfig, info: RcapInfo, stale: bool, root: Path | None = None
     out: list[Check] = []
     for problem in cfg.validate():
         out.append(Check("fail", problem))
+    if cfg.simulator == "z01":  # Zoomlion's stack in docker: no RCAP clone, build, YOLO model or brain folders
+        return out + _z01_checks(cfg, root)
     if info.valid:
         where = info.branch or ("detached " + info.sha)
         out.append(Check("ok", f"rcap: {info.root} ({where}{' +local changes' if info.dirty else ''})"))
@@ -72,6 +77,52 @@ def run(cfg: LaunchConfig, info: RcapInfo, stale: bool, root: Path | None = None
     elif cfg.ros_domain_id is None and not env.get("ROS_DOMAIN_ID"):
         out.append(Check("warn", "default ROS domain: two sims at once would cross-talk (set a ROS_DOMAIN_ID)"))
     return out
+
+
+def _z01_checks(cfg: LaunchConfig, root: Path) -> list[Check]:
+    out = [Check("ok", "docker found") if shutil.which("docker") else
+           Check("fail", "docker not found on PATH (the Z01 stack runs in a ROS 2 Humble container)")]
+    if (root / Z01_MATCH).is_file():
+        out.append(Check("ok", f"Z01 match script: {Z01_MATCH} (image built on first run by docker/z01/z01.sh)"))
+    else:
+        out.append(Check("fail", f"missing {Z01_MATCH}"))
+    folders = brains.team_folders(cfg)
+    if folders:
+        mount = Path(os.environ.get("Z01_ROBOTEDGE") or "~/GitHub/Robotedge").expanduser().resolve()
+        for team, folder in folders.items():
+            path = Path(folder)
+            if not (path / "build.sh").is_file() or not (path / "src" / "brain").is_dir():
+                out.append(Check("fail", f"{team} brain folder {folder} is not a zl_robocup_brain_demo checkout "
+                                         "(needs build.sh and src/brain)"))
+            elif not path.resolve().is_relative_to(mount):
+                out.append(Check("fail", f"{team} brain folder {folder} is outside {mount}, the folder mounted into "
+                                         "the Z01 container: move it there or set Z01_ROBOTEDGE"))
+            else:
+                out.append(Check("ok", f"{team} brain: {folder}"))
+        out.append(Check("ok", "Z01 brains are built (incrementally) by z01_match.py at launch"))
+    gc = _z01_gc_check(root, folders)
+    if gc is not None:
+        out.append(gc)
+    return out
+
+
+def _z01_gc_check(root: Path, folders: dict[str, str]) -> Check | None:
+    """Both teams read one /soccer/game_controller topic, published by the home brain's game_controller_node, so
+    their GameController messages must match (z01_match.py checks again at launch, once the brains are built)."""
+    try:
+        spec = importlib.util.spec_from_file_location("_z01_match", root / Z01_MATCH)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        home = Path(folders.get("home", str(mod.ZL_BRAIN)))
+        away = Path(folders.get("away", str(mod.ZL_BRAIN)))  # z01_match.py: both default to the public demo
+        if not folders or not all(any(mod.gc_layout(b / mod.GC_MSG_DIR)) for b in (home, away)):
+            return None  # the defaults, or a folder that isn't a checkout (reported above)
+        mod.check_brains(home, away, built=False)
+    except SystemExit as e:
+        return Check("fail", str(e))
+    except Exception:  # noqa: BLE001 - a missing clone is reported elsewhere; z01_match.py checks again at launch
+        return None
+    return Check("ok", f"{home.name} and {away.name} share their GameController messages")
 
 
 def _has_default_route(route_file: str = "/proc/net/route") -> bool:

@@ -123,7 +123,7 @@ class JobController:
     # -------------------------------------------------------------- read models
     def check(self, cfg: LaunchConfig, force: bool = False) -> dict:
         info, status = self._ensure_probe(cfg.rcap_root)
-        stale = force or status is None or status.stale
+        stale = cfg.simulator != "z01" and (force or status is None or status.stale)  # z01: no RCAP build
         checks = preflight.run(cfg, info, stale, self.local_root)
         errs = cfg.validate()
         return {
@@ -195,6 +195,8 @@ class JobController:
     def _team_builds(self, cfg: LaunchConfig, force: bool = False) -> list[tuple[str, build.BuildStatus]]:
         """(folder, status) of each distinct per-team brain folder that needs building."""
         out = []
+        if cfg.simulator == "z01":  # Zoomlion's own brain: no RCAP team builds
+            return out
         for folder in dict.fromkeys(brains.team_folders(cfg).values()):
             if not Path(folder, "src", "brain").is_dir():
                 continue  # pre-flight reports it
